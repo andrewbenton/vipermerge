@@ -41,8 +41,8 @@ import (
 
 func main() {
 	m := vipermerge.New(
-		vipermerge.WithName("myapp"),                  // look for myapp.<type>
-		vipermerge.WithType("yaml"),                   // default, shown for clarity
+		"myapp", // look for myapp.<type>; required, no default
+		vipermerge.WithType("yaml"),                  // default, shown for clarity
 		vipermerge.WithLiterals("/run/myapp/extra.yaml"),
 	)
 
@@ -97,7 +97,7 @@ All of this is overridable:
 
 ```go
 m := vipermerge.New(
-	vipermerge.WithName("myapp"),
+	"myapp",
 	vipermerge.WithPaths("/opt/myapp/config", "/opt/myapp"), // replace defaults
 )
 m.AddPath("./etc") // append after the set above; found there, it wins
@@ -107,7 +107,7 @@ m.AddPath("./etc") // append after the set above; found there, it wins
 
 | Option                    | Default            | Meaning                                                        |
 |---------------------------|--------------------|----------------------------------------------------------------|
-| `WithName(name)`          | `"config"`         | base name (without extension) looked up in every search path   |
+| `New(name, opts …)`       | — (required)       | base name (without extension) looked up in every search path   |
 | `WithType(typ)`           | `"yaml"`           | config format and file extension (`yaml`, `json`, `toml`, …)   |
 | `WithPaths(paths ...)`    | XDG defaults       | search directories, replacing the defaults; no args = none     |
 | `WithLiterals(files ...)` | none               | literal files merged after all path resolution, in order given |
@@ -116,7 +116,7 @@ m.AddPath("./etc") // append after the set above; found there, it wins
 ## API
 
 ```go
-func New(opts ...Option) *Manager
+func New(name string, opts ...Option) *Manager // name required
 
 func (m *Manager) Load() error       // resolve and merge; call once
 func (m *Manager) AddPath(path)      // append a search dir (before Load)
@@ -147,7 +147,7 @@ func (m *Manager) Unmarshal(raw any, opts ...viper.DecoderConfigOption) error
 |--------------------|-----------------------------------------------------------------|
 | `ErrNoConfig`      | no file found in any search path and no literal files provided  |
 | `ErrAlreadyLoaded` | `Load` called more than once on the same Manager                |
-| `ErrEmptyName`     | the config name is empty (e.g. `WithName("")`)                  |
+| `ErrEmptyName`     | the config name is empty (e.g. `New("")`)                       |
 
 Parse and I/O failures are wrapped with the offending file in the message.
 

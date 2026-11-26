@@ -19,7 +19,7 @@ func ExampleManager() {
 		panic(err)
 	}
 
-	m := vipermerge.New(vipermerge.WithName("demo"), vipermerge.WithPaths(dir))
+	m := vipermerge.New("demo", vipermerge.WithPaths(dir))
 	if err := m.Load(); err != nil {
 		panic(err)
 	}

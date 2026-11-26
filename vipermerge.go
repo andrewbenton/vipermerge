@@ -27,10 +27,6 @@ import (
 	"github.com/spf13/viper"
 )
 
-// DefaultName is the config file base name (without extension) used when none
-// is provided.
-const DefaultName = "config"
-
 // DefaultConfigType is the config format, and file extension, used when none
 // is provided.
 const DefaultConfigType = "yaml"
@@ -64,12 +60,13 @@ type Manager struct {
 	merged      []string
 }
 
-// New creates a Manager that owns a fresh viper instance, configured with the
-// given options.
-func New(opts ...Option) *Manager {
+// New creates a Manager that owns a fresh viper instance and looks up the
+// config file base name given by name (without extension) in every search
+// path. An empty name is rejected by [Manager.Load] with [ErrEmptyName].
+func New(name string, opts ...Option) *Manager {
 	m := &Manager{
 		v:           viper.New(),
-		name:        DefaultName,
+		name:        name,
 		configType:  DefaultConfigType,
 		useDefaults: true,
 	}

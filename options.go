@@ -5,12 +5,6 @@ import "github.com/spf13/viper"
 // Option configures a Manager returned by [New].
 type Option func(*Manager)
 
-// WithName sets the config file base name (without extension) that is looked
-// up in every search path. Defaults to [DefaultName].
-func WithName(name string) Option {
-	return func(m *Manager) { m.name = name }
-}
-
 // WithPaths sets the search directories, replacing the XDG-style defaults
 // ([DefaultPaths]). With no arguments, no directories are searched and only
 // literal files are merged.

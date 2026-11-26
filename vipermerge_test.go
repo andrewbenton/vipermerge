@@ -51,7 +51,7 @@ func TestLoadMergesAllPathsInOrder(t *testing.T) {
 	writeFile(t, d2, "myapp.yaml", "shared: d2\nnested:\n  b: 22\n")
 	writeFile(t, d3, "myapp.yaml", "shared: d3\n")
 
-	m := New(WithName("myapp"), WithPaths(d1, d2, d3))
+	m := New("myapp", WithPaths(d1, d2, d3))
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestLiteralsMergedAfterPaths(t *testing.T) {
 	lit1 := writeFile(t, d, "override1.yaml", "b: lit1\nc: lit1\n")
 	lit2 := writeFile(t, d, "override2.yaml", "c: lit2\n")
 
-	m := New(WithName("myapp"), WithPaths(d), WithLiterals(lit1, lit2))
+	m := New("myapp", WithPaths(d), WithLiterals(lit1, lit2))
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestMissingLiteral(t *testing.T) {
 	writeFile(t, d, "myapp.yaml", "a: 1\n")
 	missing := filepath.Join(d, "nope.yaml")
 
-	m := New(WithName("myapp"), WithPaths(d), WithLiterals(missing))
+	m := New("myapp", WithPaths(d), WithLiterals(missing))
 	err := m.Load()
 	if err == nil {
 		t.Fatal("Load succeeded, want error for missing literal")
@@ -124,7 +124,7 @@ func TestMissingLiteral(t *testing.T) {
 }
 
 func TestNoConfig(t *testing.T) {
-	m := New(WithName("myapp"), WithPaths(t.TempDir()))
+	m := New("myapp", WithPaths(t.TempDir()))
 	if err := m.Load(); !errors.Is(err, ErrNoConfig) {
 		t.Fatalf("Load = %v, want ErrNoConfig", err)
 	}
@@ -134,7 +134,7 @@ func TestTypeJSON(t *testing.T) {
 	d := t.TempDir()
 	writeFile(t, d, "myapp.json", `{"a": 1, "b": "x"}`)
 
-	m := New(WithName("myapp"), WithType("json"), WithPaths(d))
+	m := New("myapp", WithType("json"), WithPaths(d))
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestTypeYML(t *testing.T) {
 	d := t.TempDir()
 	writeFile(t, d, "myapp.yml", "a: yml\n")
 
-	m := New(WithName("myapp"), WithType("yml"), WithPaths(d))
+	m := New("myapp", WithType("yml"), WithPaths(d))
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestAddPathAndAddLiteral(t *testing.T) {
 	writeFile(t, d2, "myapp.yaml", "b: 2\n")
 	lit := writeFile(t, d2, "extra.yaml", "b: 3\nc: 3\n")
 
-	m := New(WithName("myapp"))
+	m := New("myapp")
 	m.AddPath(d1)
 	m.AddPath(d2)
 	m.AddLiteral(lit)
@@ -188,7 +188,7 @@ func TestUnmarshal(t *testing.T) {
 	d := t.TempDir()
 	writeFile(t, d, "myapp.yaml", "host: example.com\nport: 8080\n")
 
-	m := New(WithName("myapp"), WithPaths(d))
+	m := New("myapp", WithPaths(d))
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestLoadTwice(t *testing.T) {
 	d := t.TempDir()
 	writeFile(t, d, "myapp.yaml", "a: 1\n")
 
-	m := New(WithName("myapp"), WithPaths(d))
+	m := New("myapp", WithPaths(d))
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestDefaultsSearchLocalDirectory(t *testing.T) {
 
 	// No WithPaths: default search paths include the current directory,
 	// while the /etc and $XDG_CONFIG_HOME entries simply do not exist.
-	m := New(WithName("myapp"))
+	m := New("myapp")
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestWithViper(t *testing.T) {
 	writeFile(t, d, "myapp.yaml", "a: 1\n")
 
 	v := viper.New()
-	m := New(WithName("myapp"), WithViper(v), WithPaths(d))
+	m := New("myapp", WithViper(v), WithPaths(d))
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -254,11 +254,18 @@ func TestWithViper(t *testing.T) {
 	}
 }
 
+func TestEmptyName(t *testing.T) {
+	m := New("")
+	if err := m.Load(); !errors.Is(err, ErrEmptyName) {
+		t.Fatalf("Load = %v, want ErrEmptyName", err)
+	}
+}
+
 func TestWithPathsNoneOnlyLiterals(t *testing.T) {
 	d := t.TempDir()
 	lit := writeFile(t, d, "only.yaml", "a: literal\n")
 
-	m := New(WithName("myapp"), WithPaths(), WithLiterals(lit))
+	m := New("myapp", WithPaths(), WithLiterals(lit))
 	if err := m.Load(); err != nil {
 		t.Fatal(err)
 	}
