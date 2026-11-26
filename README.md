@@ -25,7 +25,7 @@ other-literal-file.yaml     (explicit, #2)     ─┘  in the order given
 go get github.com/andrewbenton/vipermerge
 ```
 
-Requires Go 1.24+ and viper v1.21.
+Requires Go 1.24+; depends on viper v1.21 and fsnotify v1.9.
 
 ## Usage
 
@@ -113,14 +113,57 @@ m.AddPath("./etc") // append after the set above; found there, it wins
 | `WithLiterals(files ...)` | none               | literal files merged after all path resolution, in order given |
 | `WithViper(v)`            | fresh instance     | manage an existing viper instance instead of creating one (the manager applies its config type to it) |
 
+## Watching for changes
+
+Viper's own `WatchConfig` only watches a single active file, so `vipermerge`
+implements watching itself on top of [fsnotify]. `Watch` resolves the
+configuration once (as `Load` does) and then keeps it up to date:
+
+```go
+m := vipermerge.New("myapp", vipermerge.WithPaths(dirs...))
+if err := m.Watch(func(err error) {
+	if err != nil {
+		log.Printf("reload failed, keeping last good config: %v", err)
+		return
+	}
+	log.Printf("config reloaded: %v", m.MergedFiles())
+}); err != nil {
+	log.Fatal(err)
+}
+defer m.Close()
+```
+
+Semantics:
+
+- Every *existing* search directory and the directory of every literal file
+  is watched for create/write/rename/remove events on the config file name
+  and every literal file name. Directories that do not exist when `Watch`
+  is called are not watched.
+- Events are debounced (500 ms), so a burst of events from one save triggers
+  a single reload.
+- Each reload re-runs the full resolution — a fresh viper instance with all
+  found path files and all literal files merged — and atomically swaps it
+  into the manager. Getters are safe to call (including from the callback)
+  while a reload is in progress.
+- If a reload fails (for example a literal file was removed), the last
+  successfully loaded configuration remains active and the callback receives
+  the error.
+- `Watch` performs the manager's single initial resolution: a later `Load`
+  reports `ErrAlreadyLoaded`. Paths and literals are fixed when `Watch` is
+  called.
+- `Close` stops the watcher and waits for it to finish; it is safe to call
+  when not watching, or more than once.
+
 ## API
 
 ```go
 func New(name string, opts ...Option) *Manager // name required
 
 func (m *Manager) Load() error       // resolve and merge; call once
-func (m *Manager) AddPath(path)      // append a search dir (before Load)
-func (m *Manager) AddLiteral(file)   // append a literal file (before Load)
+func (m *Manager) Watch(onChange func(err error)) error // resolve, then reload on change
+func (m *Manager) Close() error      // stop the watcher; safe to call twice
+func (m *Manager) AddPath(path)      // append a search dir (before Load/Watch)
+func (m *Manager) AddLiteral(file)   // append a literal file (before Load/Watch)
 func (m *Manager) Viper() *viper.Viper
 func (m *Manager) SearchPaths() []string
 func (m *Manager) MergedFiles() []string
@@ -148,15 +191,18 @@ func (m *Manager) Unmarshal(raw any, opts ...viper.DecoderConfigOption) error
 | `ErrNoConfig`      | no file found in any search path and no literal files provided  |
 | `ErrAlreadyLoaded` | `Load` called more than once on the same Manager                |
 | `ErrEmptyName`     | the config name is empty (e.g. `New("")`)                       |
+| `ErrAlreadyWatching` | the Manager is already watching (`Close` it first)           |
 
 Parse and I/O failures are wrapped with the offending file in the message.
 
 ## Notes
 
-- `Load` is the only entry point that does I/O; before it succeeds the
-  managed instance reflects no configuration.
-- A Manager resolves exactly once. To re-resolve after changing paths or
-  literals, create a new Manager (or a new viper instance via `WithViper`).
+- `Load` and `Watch` are the entry points that do I/O; before one succeeds
+  the managed instance reflects no configuration.
+- A Manager's initial resolution happens exactly once (via `Load` or
+  `Watch`). `Watch` keeps re-resolving on file changes; to re-resolve after
+  changing paths or literals without watching, create a new Manager (or a
+  new viper instance via `WithViper`).
 - Merging is deep: maps from later files are merged into maps from earlier
   ones; scalars and slices from later files replace earlier values.
 - Because the config type doubles as the file extension, `WithType("yml")`

@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/spf13/viper"
 )
@@ -42,6 +43,10 @@ var (
 
 	// ErrEmptyName is returned by Load when the config name is empty.
 	ErrEmptyName = errors.New("vipermerge: config name must not be empty")
+
+	// ErrAlreadyWatching is returned when Watch is called on a Manager that
+	// is already watching.
+	ErrAlreadyWatching = errors.New("vipermerge: Manager is already watching; Close it before calling Watch again")
 )
 
 // Manager manages a [viper.Viper] instance and the resolution of its
@@ -58,6 +63,9 @@ type Manager struct {
 	literals    []string
 	loaded      bool
 	merged      []string
+
+	mu    sync.RWMutex
+	watch *watchState
 }
 
 // New creates a Manager that owns a fresh viper instance and looks up the
@@ -85,46 +93,28 @@ func New(name string, opts ...Option) *Manager {
 // Load reports an error when a literal file is missing, a found file cannot
 // be read or parsed, or nothing at all could be merged ([ErrNoConfig]).
 func (m *Manager) Load() error {
-	if m.loaded {
+	m.mu.RLock()
+	alreadyLoaded := m.loaded
+	m.mu.RUnlock()
+	if alreadyLoaded {
 		return ErrAlreadyLoaded
 	}
 	if m.name == "" {
 		return ErrEmptyName
 	}
 
-	merged := make([]string, 0, len(m.searchPaths())+len(m.literals))
-
-	for _, dir := range m.searchPaths() {
-		file := filepath.Join(dir, m.name+"."+m.configType)
-		ok, err := m.mergeIfPresent(file)
-		if err != nil {
-			return err
-		}
-		if ok {
-			merged = append(merged, file)
-		}
+	merged, err := resolve(m.v, m.name, m.configType, m.searchPaths(), m.literals)
+	if err != nil {
+		return err
 	}
 
-	for _, file := range m.literals {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("vipermerge: literal file not found: %q", file)
-			}
-			return fmt.Errorf("vipermerge: reading literal file %q: %w", file, err)
-		}
-		if err := m.merge(data, file); err != nil {
-			return err
-		}
-		merged = append(merged, file)
+	m.mu.Lock()
+	if m.loaded {
+		m.mu.Unlock()
+		return ErrAlreadyLoaded
 	}
-
-	if len(merged) == 0 {
-		return ErrNoConfig
-	}
-
-	m.merged = merged
-	m.loaded = true
+	m.merged, m.loaded = merged, true
+	m.mu.Unlock()
 	return nil
 }
 
@@ -136,7 +126,47 @@ func (m *Manager) searchPaths() []string {
 	return append(paths, m.paths...)
 }
 
-func (m *Manager) mergeIfPresent(file string) (bool, error) {
+// resolve merges into target the configuration found in paths (later paths
+// override earlier ones) and in literals (merged after all paths, in the
+// order given). It returns the merged files in merge order and an error if
+// nothing could be merged or a file cannot be read or parsed.
+func resolve(target *viper.Viper, name, configType string, paths, literals []string) ([]string, error) {
+	target.SetConfigType(configType)
+
+	merged := make([]string, 0, len(paths)+len(literals))
+
+	for _, dir := range paths {
+		file := filepath.Join(dir, name+"."+configType)
+		ok, err := mergeIfPresent(target, file)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			merged = append(merged, file)
+		}
+	}
+
+	for _, file := range literals {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("vipermerge: literal file not found: %q", file)
+			}
+			return nil, fmt.Errorf("vipermerge: reading literal file %q: %w", file, err)
+		}
+		if err := mergeInto(target, data, file); err != nil {
+			return nil, err
+		}
+		merged = append(merged, file)
+	}
+
+	if len(merged) == 0 {
+		return nil, ErrNoConfig
+	}
+	return merged, nil
+}
+
+func mergeIfPresent(v *viper.Viper, file string) (bool, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -144,14 +174,14 @@ func (m *Manager) mergeIfPresent(file string) (bool, error) {
 		}
 		return false, fmt.Errorf("vipermerge: reading %q: %w", file, err)
 	}
-	if err := m.merge(data, file); err != nil {
+	if err := mergeInto(v, data, file); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func (m *Manager) merge(data []byte, file string) error {
-	if err := m.v.MergeConfig(bytes.NewReader(data)); err != nil {
+func mergeInto(v *viper.Viper, data []byte, file string) error {
+	if err := v.MergeConfig(bytes.NewReader(data)); err != nil {
 		return fmt.Errorf("vipermerge: merging %q: %w", file, err)
 	}
 	return nil
@@ -159,21 +189,43 @@ func (m *Manager) merge(data []byte, file string) error {
 
 // AddPath appends a search directory after the current set (the defaults, or
 // the paths given to [WithPaths]), so files found in it override files found
-// in earlier directories. It must be called before Load.
+// in earlier directories. It must be called before Load or Watch; once the
+// configuration has been resolved, calls are ignored.
 func (m *Manager) AddPath(path string) {
+	if m.isResolved() {
+		return
+	}
 	m.paths = append(m.paths, path)
 }
 
 // AddLiteral appends a literal file to be merged after all search paths have
 // been resolved, after any literals already provided. It must be called
-// before Load.
+// before Load or Watch; once the configuration has been resolved, calls are
+// ignored.
 func (m *Manager) AddLiteral(file string) {
+	if m.isResolved() {
+		return
+	}
 	m.literals = append(m.literals, file)
 }
 
-// Viper returns the managed viper instance. Values may be queried through it
-// at any time; before Load succeeds it reflects no configuration.
-func (m *Manager) Viper() *viper.Viper { return m.v }
+func (m *Manager) isResolved() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.loaded || m.watch != nil
+}
+
+// vLocked returns the currently managed viper instance.
+func (m *Manager) vLocked() *viper.Viper {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.v
+}
+
+// Viper returns the managed viper instance as of the time of the call. While
+// the manager is being watched, a later reload replaces it; use the Manager's
+// getters for a view that stays consistent with the current state.
+func (m *Manager) Viper() *viper.Viper { return m.vLocked() }
 
 // SearchPaths returns the directories that will be (or were) searched by
 // Load, in order.
@@ -181,54 +233,56 @@ func (m *Manager) SearchPaths() []string {
 	return append([]string(nil), m.searchPaths()...)
 }
 
-// MergedFiles returns the files merged by Load, in merge order. It is empty
-// before Load succeeds.
+// MergedFiles returns the files merged by Load or Watch, in merge order. It
+// is empty before the configuration has been resolved.
 func (m *Manager) MergedFiles() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return append([]string(nil), m.merged...)
 }
 
 // Get returns the value for the given key, or nil if it is not set.
-func (m *Manager) Get(key string) any { return m.v.Get(key) }
+func (m *Manager) Get(key string) any { return m.vLocked().Get(key) }
 
 // GetString returns the value as a string.
-func (m *Manager) GetString(key string) string { return m.v.GetString(key) }
+func (m *Manager) GetString(key string) string { return m.vLocked().GetString(key) }
 
 // GetInt returns the value as an int.
-func (m *Manager) GetInt(key string) int { return m.v.GetInt(key) }
+func (m *Manager) GetInt(key string) int { return m.vLocked().GetInt(key) }
 
 // GetBool returns the value as a bool.
-func (m *Manager) GetBool(key string) bool { return m.v.GetBool(key) }
+func (m *Manager) GetBool(key string) bool { return m.vLocked().GetBool(key) }
 
 // GetFloat64 returns the value as a float64.
-func (m *Manager) GetFloat64(key string) float64 { return m.v.GetFloat64(key) }
+func (m *Manager) GetFloat64(key string) float64 { return m.vLocked().GetFloat64(key) }
 
 // GetStringSlice returns the value as a []string.
-func (m *Manager) GetStringSlice(key string) []string { return m.v.GetStringSlice(key) }
+func (m *Manager) GetStringSlice(key string) []string { return m.vLocked().GetStringSlice(key) }
 
 // GetStringMap returns the value as a map[string]any.
-func (m *Manager) GetStringMap(key string) map[string]any { return m.v.GetStringMap(key) }
+func (m *Manager) GetStringMap(key string) map[string]any { return m.vLocked().GetStringMap(key) }
 
 // GetStringMapString returns the value as a map[string]string.
 func (m *Manager) GetStringMapString(key string) map[string]string {
-	return m.v.GetStringMapString(key)
+	return m.vLocked().GetStringMapString(key)
 }
 
 // IsSet reports whether the key has a value from any source.
-func (m *Manager) IsSet(key string) bool { return m.v.IsSet(key) }
+func (m *Manager) IsSet(key string) bool { return m.vLocked().IsSet(key) }
 
 // InConfig reports whether the key is present in the merged configuration
 // files.
-func (m *Manager) InConfig(key string) bool { return m.v.InConfig(key) }
+func (m *Manager) InConfig(key string) bool { return m.vLocked().InConfig(key) }
 
 // AllKeys returns all keys holding a value, including keys from lower
 // precedence sources.
-func (m *Manager) AllKeys() []string { return m.v.AllKeys() }
+func (m *Manager) AllKeys() []string { return m.vLocked().AllKeys() }
 
 // AllSettings returns the full merged configuration as a map.
-func (m *Manager) AllSettings() map[string]any { return m.v.AllSettings() }
+func (m *Manager) AllSettings() map[string]any { return m.vLocked().AllSettings() }
 
 // Unmarshal unmarshals the merged configuration into raw, honouring viper's
 // DecoderConfigOptions.
 func (m *Manager) Unmarshal(raw any, opts ...viper.DecoderConfigOption) error {
-	return m.v.Unmarshal(raw, opts...)
+	return m.vLocked().Unmarshal(raw, opts...)
 }
