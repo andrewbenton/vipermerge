@@ -207,3 +207,17 @@ Parse and I/O failures are wrapped with the offending file in the message.
   ones; scalars and slices from later files replace earlier values.
 - Because the config type doubles as the file extension, `WithType("yml")`
   looks for `<name>.yml` and decodes it as YAML.
+
+## Development
+
+```sh
+go test -race ./...
+```
+
+CI runs `go build`, `go vet` and `go test -race` on Go 1.24 (the minimum
+version from `go.mod`) and current stable, plus a `gofmt` check, on pushes
+and pull requests to `main`.
+
+## License
+
+[MIT](LICENSE)

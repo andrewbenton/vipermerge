@@ -53,7 +53,12 @@ var (
 // configuration files.
 //
 // A Manager is built with [New] and configured with options, then its
-// configuration is resolved exactly once with [Manager.Load].
+// configuration is resolved exactly once with [Manager.Load] or [Manager.Watch].
+//
+// A Manager is safe for concurrent use: [Manager.Load] and [Manager.Watch]
+// may be called from different goroutines (only one succeeds), and the
+// getters (including [Manager.Unmarshal]) may be called while a reload is in
+// progress.
 type Manager struct {
 	v           *viper.Viper
 	name        string
@@ -66,6 +71,11 @@ type Manager struct {
 
 	mu    sync.RWMutex
 	watch *watchState
+
+	// resolveMu serializes the initial resolution (Load and Watch) and any
+	// mutation of paths/literals. It is separate from mu, which protects
+	// the merged state and the current viper instance.
+	resolveMu sync.Mutex
 }
 
 // New creates a Manager that owns a fresh viper instance and looks up the
@@ -93,6 +103,9 @@ func New(name string, opts ...Option) *Manager {
 // Load reports an error when a literal file is missing, a found file cannot
 // be read or parsed, or nothing at all could be merged ([ErrNoConfig]).
 func (m *Manager) Load() error {
+	m.resolveMu.Lock()
+	defer m.resolveMu.Unlock()
+
 	m.mu.RLock()
 	alreadyLoaded := m.loaded
 	m.mu.RUnlock()
@@ -109,10 +122,6 @@ func (m *Manager) Load() error {
 	}
 
 	m.mu.Lock()
-	if m.loaded {
-		m.mu.Unlock()
-		return ErrAlreadyLoaded
-	}
 	m.merged, m.loaded = merged, true
 	m.mu.Unlock()
 	return nil
@@ -192,6 +201,8 @@ func mergeInto(v *viper.Viper, data []byte, file string) error {
 // in earlier directories. It must be called before Load or Watch; once the
 // configuration has been resolved, calls are ignored.
 func (m *Manager) AddPath(path string) {
+	m.resolveMu.Lock()
+	defer m.resolveMu.Unlock()
 	if m.isResolved() {
 		return
 	}
@@ -203,6 +214,8 @@ func (m *Manager) AddPath(path string) {
 // before Load or Watch; once the configuration has been resolved, calls are
 // ignored.
 func (m *Manager) AddLiteral(file string) {
+	m.resolveMu.Lock()
+	defer m.resolveMu.Unlock()
 	if m.isResolved() {
 		return
 	}

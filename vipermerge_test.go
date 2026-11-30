@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -274,5 +275,76 @@ func TestWithPathsNoneOnlyLiterals(t *testing.T) {
 	}
 	if got := m.MergedFiles(); len(got) != 1 || got[0] != lit {
 		t.Errorf("MergedFiles = %v, want [%s]", got, lit)
+	}
+}
+
+func TestConcurrentLoads(t *testing.T) {
+	d := t.TempDir()
+	writeFile(t, d, "myapp.yaml", "a: 1\n")
+
+	m := New("myapp", WithPaths(d))
+
+	const n = 8
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- m.Load()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	var loaded, already int
+	for err := range errs {
+		switch {
+		case err == nil:
+			loaded++
+		case errors.Is(err, ErrAlreadyLoaded):
+			already++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if loaded != 1 || already != n-1 {
+		t.Fatalf("loaded = %d, already-loaded = %d; want 1 and %d", loaded, already, n-1)
+	}
+}
+
+func TestConcurrentWatch(t *testing.T) {
+	d := t.TempDir()
+	writeFile(t, d, "myapp.yaml", "a: 1\n")
+
+	m := New("myapp", WithPaths(d))
+
+	const n = 8
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- m.Watch(func(error) {})
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	defer m.Close()
+
+	var watching, already int
+	for err := range errs {
+		switch {
+		case err == nil:
+			watching++
+		case errors.Is(err, ErrAlreadyWatching):
+			already++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if watching != 1 || already != n-1 {
+		t.Fatalf("watching = %d, already-watching = %d; want 1 and %d", watching, already, n-1)
 	}
 }

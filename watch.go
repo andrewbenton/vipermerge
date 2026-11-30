@@ -47,6 +47,9 @@ func (m *Manager) Watch(onChange func(err error)) error {
 		onChange = func(error) {}
 	}
 
+	m.resolveMu.Lock()
+	defer m.resolveMu.Unlock()
+
 	m.mu.RLock()
 	watching := m.watch != nil
 	m.mu.RUnlock()
